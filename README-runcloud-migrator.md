@@ -23,7 +23,7 @@ It deliberately does **not** migrate historical backup snapshots, cron jobs, fir
 - Python 3.10 or newer.
 - RunCloud API access and a bearer token.
 - Both servers visible in the same RunCloud account/workspace.
-- SSH access to the destination server as `root`, or as a sudo-enabled user.
+- SSH access to the destination server as `root`, or as a sudo-enabled user, is needed for automatic Nginx configuration and optional WP-CLI checks. If SSH is unavailable, the Nginx step is skipped; set `validation.nginx_required` to `true` if that omission must fail readiness.
 - `wp` installed on the destination server when WP-CLI validation is enabled.
 - A Cloudflare API token with `Zone:Read` and `DNS:Edit` for automatic cutover.
 
@@ -156,7 +156,7 @@ Re-run validation:
 
 The destination is tested through its IP with `Host: example.com`, so public DNS can remain on the old server.
 
-Nginx security-rule runtime checks are logged as warnings by default and do not block migration. Set `validation.nginx_required` to `true` when the security checks must block readiness and cutover. A failed check still requires manual review before relying on the protection.
+Nginx configuration and security-rule runtime checks are best-effort by default. SSH login, permissions, `nginx-rc` access, or runtime-check failures are logged as warnings and do not block migration. Set `validation.nginx_required` to `true` when the security checks must block readiness and cutover. A skipped or failed check still requires manual review before relying on the protection.
 
 For full browser testing, temporarily add this on your workstation:
 

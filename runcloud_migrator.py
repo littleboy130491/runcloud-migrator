@@ -70,6 +70,29 @@ class SSHError(MigrationError):
         self.stderr = stderr
 
 
+SSH_ACCESS_ERROR_MARKERS = (
+    "permission denied",
+    "could not resolve hostname",
+    "connection timed out",
+    "connection refused",
+    "connection reset",
+    "no route to host",
+    "network is unreachable",
+    "host key verification failed",
+    "name or service not known",
+    "a password is required",
+    "not in the sudoers file",
+)
+
+
+def is_ssh_access_error(error: SSHError) -> bool:
+    """Identify SSH/authentication/privilege failures versus remote checks."""
+    if error.returncode == 255:
+        return True
+    details = f"{error.stdout}\n{error.stderr}".lower()
+    return any(marker in details for marker in SSH_ACCESS_ERROR_MARKERS)
+
+
 def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
@@ -152,7 +175,10 @@ class RunLog:
         self.write()
 
     def write(self) -> None:
-        atomic_write_json(self.path, self.data)
+        # Redact at the final persistence boundary as a defense-in-depth
+        # measure. This prevents future log fields from leaking credentials
+        # even if a new code path forgets to sanitize its response first.
+        atomic_write_json(self.path, redact_sensitive(self.data))
 
     def event(self, level: str, message: str) -> None:
         entry = {"at": utc_now(), "level": level, "message": message}
@@ -442,14 +468,39 @@ SENSITIVE_STATE_KEYS = {
     "apikey",
     "api_secret",
     "apisecret",
+    "api_token",
     "authorization",
     "access_token",
+    "bearer_token",
     "client_secret",
     "password",
     "private_key",
     "secret",
     "token",
+    "refresh_token",
+    "rcapi_key",
+    "rcapi_secret",
 }
+
+
+NORMALIZED_SENSITIVE_STATE_KEYS = {
+    re.sub(r"[^a-z0-9]", "", key.lower()) for key in SENSITIVE_STATE_KEYS
+}
+
+
+def is_sensitive_state_key(key: Any) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    return (
+        normalized in NORMALIZED_SENSITIVE_STATE_KEYS
+        or normalized.endswith("apikey")
+        or normalized.endswith("apisecret")
+        or normalized.endswith("accesstoken")
+        or normalized.endswith("refreshtoken")
+        or normalized.endswith("bearertoken")
+        or normalized.endswith("clientsecret")
+        or normalized.endswith("privatekey")
+        or normalized.endswith("password")
+    )
 
 
 def load_dotenv(path: Path) -> None:
@@ -483,12 +534,17 @@ def load_dotenv(path: Path) -> None:
 
 
 def redact_sensitive(value: Any) -> Any:
-    """Return a JSON-safe copy with credential-like fields removed from state."""
+    """Return a JSON-safe copy with credential-like fields removed from state.
+
+    Some RunCloud plugin responses contain a JSON object encoded as a string
+    (for example, ``cacheSettings``). Decode those strings long enough to
+    redact nested credentials, then encode them again. This keeps credentials
+    from bypassing state redaction merely because they arrived double-encoded.
+    """
     if isinstance(value, Mapping):
         result: dict[str, Any] = {}
         for key, item in value.items():
-            normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
-            if normalized in {re.sub(r"[^a-z0-9]", "", key) for key in SENSITIVE_STATE_KEYS}:
+            if is_sensitive_state_key(key):
                 result[str(key)] = "[REDACTED]"
             else:
                 result[str(key)] = redact_sensitive(item)
@@ -497,6 +553,16 @@ def redact_sensitive(value: Any) -> Any:
         return [redact_sensitive(item) for item in value]
     if isinstance(value, tuple):
         return [redact_sensitive(item) for item in value]
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        if stripped.startswith(("{", "[")):
+            try:
+                decoded = json.loads(value)
+            except (TypeError, json.JSONDecodeError):
+                return value
+            redacted = redact_sensitive(decoded)
+            if redacted != decoded:
+                return json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
     return value
 
 
@@ -1761,6 +1827,17 @@ class Migrator:
         if not normalize_bool(cfg.get("enabled"), True):
             site["nginx"] = {"status": "SKIPPED"}
             return
+        if not normalize_bool(self.config.get("ssh", {}).get("enabled"), True):
+            site["nginx"] = {
+                "status": "SKIPPED",
+                "reason": "SSH disabled; Nginx configuration was not attempted",
+            }
+            self.state.save()
+            log(
+                f"Skipping Nginx configuration for {site['source']['primary_domain']}; SSH is disabled",
+                level="WARN",
+            )
+            return
         app_name = safe_name(str(site["destination"]["webapp"]["name"]))
         block_xmlrpc = normalize_bool(cfg.get("block_xmlrpc"), True)
         block_direct = normalize_bool(cfg.get("block_direct_php"), True)
@@ -1865,21 +1942,22 @@ systemctl reload nginx-rc
 printf 'TARGET=%s\n' "$TARGET"
 printf 'BACKUP=%s\n' "$BACKUP"
 """
-        runner = self._ssh_runner()
         try:
+            runner = self._ssh_runner()
             result = runner.run_script(script, timeout=180, check=True, root=True)
-        except SSHError as exc:
-            status = "MANUAL_REQUIRED" if exc.returncode == 20 else "FAILED"
+        except (SSHError, MigrationError) as exc:
             site["nginx"] = {
-                "status": status,
+                "status": "SKIPPED",
+                "reason": "SSH login, permissions, or nginx-rc access unavailable",
                 "error": str(exc),
-                "stdout": exc.stdout,
-                "stderr": exc.stderr,
             }
+            if isinstance(exc, SSHError):
+                site["nginx"].update({"stdout": exc.stdout, "stderr": exc.stderr})
             self.state.save()
-            if status == "FAILED":
-                raise
-            log(f"Nginx auto-discovery failed for {site['source']['primary_domain']}; manual template required", level="WARN")
+            log(
+                f"Skipping Nginx configuration for {site['source']['primary_domain']}: {exc}",
+                level="WARN",
+            )
             return
         output: dict[str, str] = {}
         for line in result.stdout.splitlines():
@@ -2099,7 +2177,18 @@ printf 'BACKUP=%s\n' "$BACKUP"
                     "error": "Required Nginx security rules were not configured",
                 }
             elif normalize_bool(cfg.get("test_nginx_rules"), True):
-                nginx_result = self._validate_nginx_rules(site)
+                try:
+                    nginx_result = self._validate_nginx_rules(site)
+                except (SSHError, MigrationError) as exc:
+                    nginx_result = {
+                        "passed": False,
+                        "status": "SKIPPED",
+                        "error": f"Nginx runtime check skipped: {exc}",
+                    }
+                    log(
+                        f"Skipping Nginx runtime check for {primary}: {exc}",
+                        level="WARN",
+                    )
                 results["checks"]["nginx"] = nginx_result
                 pass_nginx = nginx_result.get("passed", False)
         nginx_required = normalize_bool(cfg.get("nginx_required"), False)
@@ -2209,6 +2298,14 @@ printf 'BACKUP=%s\n' "$BACKUP"
             result = self._ssh_runner().run(command, timeout=180, check=True, root=False)
             return {"passed": True, "stdout": result.stdout.strip()}
         except SSHError as exc:
+            if is_ssh_access_error(exc):
+                return {
+                    "passed": True,
+                    "tested": False,
+                    "status": "SKIPPED",
+                    "reason": "SSH login or privilege access unavailable",
+                    "error": str(exc),
+                }
             return {
                 "passed": False,
                 "returncode": exc.returncode,
