@@ -1,0 +1,105 @@
+{
+  "source_server_id": 111111,
+  "destination_server_id": 222222,
+  "destination_system_user": "runcloud",
+  "state_file": "./runcloud-migration-state.json",
+  "clone": {
+    "app_name_suffix": "",
+    "database_name_suffix": "",
+    "advanced_ssl": true,
+    "auto_ssl": false,
+    "poll_interval_seconds": 15,
+    "timeout_seconds": 7200,
+    "add_alias_domains": true
+  },
+  "runcloud_hub": {
+    "enabled": true,
+    "cache_type": "native",
+    "redis_object_cache": false,
+    "cache_folder_size": 50,
+    "cache_valid_minute": 480,
+    "wait_seconds_after_request": 20
+  },
+  "nginx": {
+    "enabled": true,
+    "block_xmlrpc": true,
+    "block_direct_php": true,
+    "include_path_template": "/etc/nginx-rc/extra.d/{app}.location.main-before.zz-migration-wordpress-security.conf",
+    "config_name": "zz-migration-wordpress-security"
+  },
+  "backup": {
+    "enabled": true,
+    "name_prefix": "Migrated",
+    "storage": "external",
+    "integration_label": "Backblaze B2",
+    "integration_id": null,
+    "format": "tar",
+    "frequency": "1 day",
+    "retention": "1 week",
+    "exclude_development_files": true,
+    "exclude_wordpress_cache_files": true,
+    "success_notification": true,
+    "fail_notification": true,
+    "exclude_file": [],
+    "exclude_table": [],
+    "run_immediately": true
+  },
+  "ssl": {
+    "deploy_after_cutover": true,
+    "wait_seconds_before_deploy": 15,
+    "advanced_ssl": true,
+    "auto_ssl": false
+  },
+  "cloudflare": {
+    "enabled": true,
+    "api_token_env": "CLOUDFLARE_API_TOKEN",
+    "account_id": null,
+    "update_only_records_pointing_to_source": true,
+    "source_ipv6": null,
+    "destination_ipv6": null,
+    "allow_partial_cutover": false,
+    "rollback_on_failure": true,
+    "include_www": true,
+    "purge_cache_after_cutover": false
+  },
+  "ssh": {
+    "enabled": true,
+    "host": null,
+    "port": 22,
+    "user": "root",
+    "identity_file": "/home/YOUR_LOCAL_USER/.ssh/id_ed25519",
+    "sudo": false,
+    "connect_timeout_seconds": 15,
+    "strict_host_key_checking": "accept-new"
+  },
+  "validation": {
+    "enabled": true,
+    "http_timeout_seconds": 20,
+    "wp_cli": true,
+    "test_nginx_rules": true,
+    "nginx_required": false,
+    "allow_home_statuses": [
+      200,
+      201,
+      202,
+      204,
+      301,
+      302,
+      303,
+      307,
+      308,
+      401,
+      403
+    ],
+    "allow_wp_login_statuses": [
+      200,
+      301,
+      302,
+      303,
+      307,
+      308,
+      401,
+      403
+    ]
+  }
+}

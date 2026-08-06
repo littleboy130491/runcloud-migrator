@@ -1,0 +1,19 @@
+{
+  "source_server_id": 149525,
+  "destination_server_id": 312069,
+  "destination_system_user": "runcloud",
+  "state_file": "./runcloud-migration-state.json",
+  "backup": {
+    "enabled": true,
+    "storage": "external",
+    "integration_label": "Backblaze B2",
+    "integration_id": null,
+    "format": "tar",
+    "frequency": "1 day",
+    "retention": "1 week",
+    "run_immediately": true
+  },
+  "validation": {
+    "nginx_required": false
+  }
+}
